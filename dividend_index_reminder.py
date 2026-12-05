@@ -22,6 +22,17 @@
 依赖：xlrd(解析官网指标 .xls, 已装于托管 Python；缺失时自动跳过股息率, 不中断主流程)
 """
 import os, sys, json, math, re, time, datetime, urllib.request, urllib.error
+from low_entropy_core import (
+    consec_below_days,
+    compute_state_machine,
+    compute_tranquilizer_rows,
+    fetch_cgb10y_latest,
+    load_last_state,
+    save_last_state,
+    should_notify,
+    build_notification,
+    send_edge_notification,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -1005,7 +1016,7 @@ def svg_line_chart(title, series, width=880, height=360, zero_line=False, y_prec
         svg.append(f'<text x="{L-6}" y="{yy+4:.1f}" font-size="11" fill="#9ca3af" text-anchor="end">{fmt(gy)}</text>')
     if zero_line:
         zy = my(0)
-        svg.append(f'<line x1="{L}" y1="{zy:.1f}" x2="{width-R}" y2="{zy:.1f}" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3"/>')
+        svg.append(f'<line x1="{L}" y1="{zy:.1f}" x2="{width-R}" y2="{zy:.1f}" stroke="#475569" stroke-width="1.8" stroke-dasharray="6 4"/>')
     # X 轴时间刻度: 竖网格线
     if x_ticks:
         for tx, tlab in x_ticks:
@@ -1268,11 +1279,19 @@ for w in MAS:
 
 print(f"[4/4] 近五年破MA500占比={below_rate:.1f}% ({len(episodes)}段)")
 
-# ================= 信号 =================
+# ================= 信号与低熵状态机 =================
 def pos(v, ma_v):
     if ma_v is None or v is None: return "—"
     return f"{(v-ma_v)/ma_v*100:+.2f}%"
 diff_state = "跑赢基准" if cur_diff > 0 else "跑输基准"
+
+consec_ma500 = consec_below_days(p_close, ma[500])
+sm_result = compute_state_machine(last_close, ma[250][-1], ma[500][-1], cur_diff, consec_ma500)
+tranq_rows = compute_tranquilizer_rows(episodes, p_dates, p_close, ma[500])
+
+dp2_val = ind_last["dp2"] if (ind_last and ind_last.get("dp2") is not None) else None
+cgb10y_val, cgb10y_date = fetch_cgb10y_latest(os.path.join(HERE, "analysis", "erp.html"))
+erp_val = (dp2_val - cgb10y_val) if (dp2_val is not None and cgb10y_val is not None) else None
 
 # ================= 图表 =================
 # 图1 用近10年做横轴(覆盖更长周期, 看清长期均线趋势)
@@ -1283,6 +1302,8 @@ c1 = [{"name": f"{PRIMARY_NAME}收盘", "color": "#2563eb",
 for w in MAS:
     c1.append({"name": f"MA{w}", "color": ["#f59e0b","#10b981","#ef4444"][MAS.index(w)],
                "points": [(i, ma[w][i]) for i in range(x0, len(p)) if ma[w][i] is not None], "width": 1.5})
+c1.append({"name": "MA500×0.98 (-2%触发线)", "color": "#fca5a5", "dashed": True,
+           "points": [(i, ma[500][i] * 0.98) for i in range(x0, len(p)) if ma[500][i] is not None], "width": 1.3})
 svg1 = svg_line_chart(f"{PRIMARY_NAME} 收盘与长期均线 (近10年, MA250/350/500)", c1, y_precision=0,
                       x_ticks=year_ticks(p_dates, x0, len(p) - 1))
 
@@ -1493,7 +1514,41 @@ cons_html = f"""
 
 event_study_section = ""  # ⑤ 指数纳入效应段已于 2026-09-20 从周报移除；event_study.py 仍可作独立工具运行
 
-gen_at = _bjnow().strftime("%Y-%m-%d %H:%M:%S")  # 报告生成时间戳（北京时间，到秒）
+gen_now = _bjnow()
+gen_at = gen_now.strftime("%Y-%m-%d %H:%M:%S")  # 报告生成时间戳（北京时间，到秒）
+lag_days = (gen_now.date() - last_date).days
+lag_badge = (
+    ' <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:11.5px;font-weight:600;margin-left:6px">数据可能滞后</span>'
+    if lag_days > 4 else ""
+)
+
+# 历史镇定剂（仅 TRIGGER 状态默认展开）
+tranq_html = ""
+if sm_result["state"] == "TRIGGER":
+    t_rows = ""
+    for r in tranq_rows[:12]:
+        t_rows += (
+            f"<tr><td>{r['start']} ~ {r['end']}</td><td>{r['n']}</td>"
+            f"<td>{r['deep_date']}</td><td class='neg'>{r['deep_dev']:.2f}%</td>"
+            f"<td>{r['ret1y']}</td><td>{r['mdd1y']}</td>"
+            f"<td>{r['ret3y']}</td><td>{r['mdd3y']}</td></tr>"
+        )
+    tranq_html = f"""
+<div class="tranq">
+  <div class="tranq-title">🧘 历史镇定剂：历次破 MA500 最深日后修复参照</div>
+  <div style="font-size:12.5px;color:#475569;margin-bottom:8px">统计自近五年破 MA500 区间最深日起，持有 1 年（250 交易日）与 3 年（750 交易日）的全收益涨跌幅及期间最大回撤：</div>
+  <div style="overflow-x:auto">
+  <table><thead><tr><th>破位区间</th><th>天数</th><th>最深日</th><th>最深偏离</th><th>1年收益</th><th>1年最大回撤</th><th>3年收益</th><th>3年最大回撤</th></tr></thead>
+  <tbody>{t_rows}</tbody></table>
+  </div>
+</div>"""
+
+sm_m = sm_result["meta"]
+dp2_str = "—" if dp2_val is None else f"{dp2_val:.2f}%"
+cgb_str = "—" if cgb10y_val is None else f"{cgb10y_val:.2f}%"
+erp_str = "—" if erp_val is None else f"{erp_val:+.2f}%"
+diff_pct_str = "—" if diff_pct is None else f"{diff_pct:.0f}%"
+details_open = " open" if sm_result["state"] == "TRIGGER" else ""
 
 html = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -1505,117 +1560,165 @@ body{{font-family:system-ui,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,san
   margin:0;background:#f5f7fa;color:#1f2937;padding:24px}}
 .wrap{{max-width:980px;margin:0 auto;background:#fff;border-radius:12px;
   box-shadow:0 2px 12px rgba(0,0,0,.06);overflow:hidden}}
-.head{{padding:20px 24px;border-bottom:1px solid #eef0f3}}
-.head h1{{margin:0 0 4px;font-size:20px}}
-.head .sub{{color:#6b7280;font-size:13px}}
-.ok{{margin:16px 24px;padding:10px 14px;background:#ecfdf5;border:1px solid #a7f3d0;
-  border-radius:8px;font-size:13px;color:#065f46}}
-.refbox{{margin:16px 24px;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;
-  border-radius:8px;font-size:13px;color:#334155;line-height:1.7}}
-.reftitle{{font-weight:600;color:#0f172a;margin-bottom:8px}}
-.refnote{{color:#94a3b8;font-size:12px;margin-top:8px}}
-.fold{{margin:8px 24px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;overflow:hidden}}
+.head{{padding:20px 24px 16px;border-bottom:1px solid #eef0f3}}
+.head h1{{margin:0 0 6px;font-size:21px;color:#0f172a}}
+.head .meta{{color:#64748b;font-size:13px;line-height:1.5}}
+.head .anchor{{margin-top:8px;color:#94a3b8;font-size:12.5px;line-height:1.5}}
+.switch-card{{margin:18px 24px 14px;padding:18px 20px;border-radius:12px;
+  background:{sm_m['bg']};border:1.5px solid {sm_m['border']};color:{sm_m['text']}}}
+.switch-head{{display:flex;align-items:center;gap:10px;flex-wrap:wrap}}
+.switch-badge{{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;
+  background:{sm_m['badge_bg']};color:#fff;font-size:13px;font-weight:700;letter-spacing:.3px}}
+.switch-reason{{margin-top:10px;font-size:13.5px;line-height:1.6;opacity:.92}}
+.switch-action{{margin-top:8px;font-size:14.5px;font-weight:600;line-height:1.6}}
+.tranq{{margin:0 24px 16px;padding:16px 18px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa}}
+.tranq-title{{font-size:14.5px;font-weight:700;color:#9a3412;margin-bottom:6px}}
+.grid3{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:0 24px 14px}}
+.card{{background:#f9fafb;border:1px solid #eef0f3;border-radius:10px;padding:14px 16px}}
+.card .k{{font-size:12px;color:#6b7280}}
+.card .v{{font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}}
+.card .d{{font-size:12.5px;margin-top:6px;color:#475569;line-height:1.55}}
+.card .subnote{{font-size:11.5px;color:#94a3b8;margin-top:8px;padding-top:6px;border-top:1px dashed #e2e8f0}}
+.pos{{color:#dc2626}} .neg{{color:#16a34a}}
+.chart{{padding:4px 24px}}
+.chart svg{{width:100%;height:auto;display:block}}
+.fold{{margin:10px 24px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;overflow:hidden}}
 .fold>summary{{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;
   gap:12px;padding:13px 16px;background:#f8fafc;user-select:none}}
 .fold>summary::-webkit-details-marker{{display:none}}
-.fold>summary::before{{content:"\\25B8";color:#94a3b8;font-size:13px;transition:transform .15s ease;margin-right:2px}}
-.fold[open]>summary::before{{content:"\\25BE";transform:rotate(0deg)}}
+.fold>summary::before{{content:"\\25B8";color:#94a3b8;font-size:13px;margin-right:2px}}
+.fold[open]>summary::before{{content:"\\25BE"}}
 .fold>summary:hover{{background:#f1f5f9}}
-.foldt{{font-size:15px;font-weight:600;color:#0f172a}}
+.foldt{{font-size:14.5px;font-weight:600;color:#0f172a}}
 .folds{{font-size:12px;color:#64748b;text-align:right;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.fold>summary>:not(.foldt):not(.folds){{display:none}}
-.fold .refbox{{margin:0;border:none;border-radius:0;background:#fff}}
-.grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:0 24px 8px}}
-.card{{background:#f9fafb;border:1px solid #eef0f3;border-radius:10px;padding:14px}}
-.card .k{{font-size:12px;color:#6b7280}}
-.card .v{{font-size:20px;font-weight:700;margin-top:4px}}
-.card .d{{font-size:12px;margin-top:2px}}
-.card.mas{{grid-column:span 1}}
-.ma-flex{{display:flex;gap:10px;margin-top:6px}}
-.ma500{{flex:1 1 50%;border-right:1px solid #e5e7eb;padding-right:6px}}
-.ma500 .v{{font-size:19px;line-height:1.25;margin-top:2px}}
-.maside{{flex:1 1 50%;display:flex;flex-direction:column;gap:8px}}
-.maitem{{font-size:12.5px;color:#374151;line-height:1.4}}
-.maitem b{{font-size:13.5px;font-weight:700;margin-left:4px}}
-.mk{{color:#6b7280;font-size:11.5px}}
-.maitem .d{{font-size:11.5px}}
-.pos{{color:#dc2626}} .neg{{color:#16a34a}}
-section{{padding:8px 24px 4px}}
-section h2{{font-size:15px;margin:18px 0 8px;color:#374151}}
-table{{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}}
-th,td{{padding:8px 10px;text-align:right;border-bottom:1px solid #f0f2f5}}
+.refbox{{padding:14px 16px;font-size:13px;color:#334155;line-height:1.7}}
+.reftitle{{font-weight:600;color:#0f172a;margin-bottom:8px}}
+.refnote{{color:#94a3b8;font-size:12px;margin-top:8px}}
+table{{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:6px}}
+th,td{{padding:7px 9px;text-align:right;border-bottom:1px solid #f0f2f5;white-space:nowrap}}
 th:first-child,td:first-child{{text-align:left}}
 th{{color:#6b7280;font-weight:600;background:#fafbfc}}
-.note{{padding:16px 24px 24px;color:#9ca3af;font-size:12px;line-height:1.6}}
-.chart{{padding:4px 24px}}
+.silent-cons{{margin:14px 24px 6px;padding:10px 14px;background:#f8fafc;border-radius:8px;font-size:12.5px;color:#64748b}}
+.silent-cons a{{color:#2c6fb5;text-decoration:none;font-weight:500}}
+.footer{{margin:12px 24px 0;padding:16px 0 24px;border-top:1px solid #eef0f3;font-size:12.5px;color:#64748b}}
+.footer-links{{margin-bottom:12px;line-height:1.8}}
+.footer-links a{{color:#2c6fb5;text-decoration:none}}
+.ok{{padding:10px 14px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;font-size:12.5px;color:#065f46;line-height:1.6}}
+.note{{margin-top:10px;color:#9ca3af;font-size:12px;line-height:1.6}}
+@media (max-width: 720px){{
+  body{{padding:8px}}
+  .head,.switch-card,.tranq,.grid3,.chart,.fold,.silent-cons,.footer{{margin-left:12px;margin-right:12px;padding-left:0;padding-right:0}}
+  .head{{padding:16px 14px 12px;margin:0}}
+  .switch-card{{margin:12px;padding:14px}}
+  .grid3{{grid-template-columns:1fr;padding:0;margin:0 12px 12px}}
+  .chart{{margin:0 8px}}
+  .fold{{margin:8px 12px}}
+  .silent-cons{{margin:12px;padding:10px 12px}}
+  .footer{{margin:12px 12px 0;padding:14px 0 20px}}
+}}
 </style></head>
 <body><div class="wrap">
 <div class="head">
   <h1>红利指数低频提醒</h1>
-  <div class="sub">主标的：{PRIMARY_CODE} {PRIMARY_NAME} ｜ 基准：{BENCH_CODE} {BENCH_NAME} ｜ 数据日期：{last_date} ｜ 生成日期：{gen_at}（北京时间）</div>
+  <div class="meta">主标的 {PRIMARY_CODE} · 数据日期 {last_date} · 生成时间 {gen_at}{lag_badge}</div>
+  <div class="anchor">常态现金流持续买入（Just Keep Buying）；本页仅监测极低频的左侧加码开关，绿灯即无需操作。</div>
 </div>
-<div style="margin:-6px 0 14px;font-size:12.5px;color:#6b7785">
-  延伸分析：<a href="analysis/" style="color:#2c6fb5;text-decoration:none">分析档案</a> ·
-  <a href="analysis/erp.html" style="color:#2c6fb5;text-decoration:none">股债性价比 ERP</a> ·
-  <a href="analysis/ma-days.html" style="color:#2c6fb5;text-decoration:none">各年跌破均线</a> ·
-  <a href="analysis/etf-515180.html" style="color:#2c6fb5;text-decoration:none">ETF 持仓</a> ·
-  <a href="analysis/etf-flow.html" style="color:#2c6fb5;text-decoration:none">ETF 资金流向</a>
-</div>
-<div class="ok"><b>说明：</b>主标的 <b>H00922 中证红利全收益指数</b>（含分红再投资），基准 <b>H00985 中证全指全收益</b>（同为全收益口径，两侧可比）。全部数据来自中证指数官网（免费、无需授权，含 2000 年至今完整历史）。</div>
 
-<div class="grid">
-  <div class="card"><div class="k">最新收盘 ({last_date})</div><div class="v">{last_close:.2f}</div><div class="d">全收益口径</div></div>
-  <div class="card mas"><div class="k">长期均线 MA250/350/500</div>
-    <div class="ma-flex">
-      <div class="ma500">
-        <div class="mk">MA500</div>
-        <div class="v">{fmt_num(ma[500][-1])}</div>
-        <div class="d {'pos' if last_close>ma[500][-1] else 'neg'}">{pos(last_close,ma[500][-1])}</div>
-      </div>
-      <div class="maside">
-        <div class="maitem"><span class="mk">MA250</span><b>{fmt_num(ma[250][-1])}</b><div class="d {'pos' if last_close>ma[250][-1] else 'neg'}">{pos(last_close,ma[250][-1])}</div></div>
-        <div class="maitem"><span class="mk">MA350</span><b>{fmt_num(ma[350][-1])}</b><div class="d {'pos' if last_close>ma[350][-1] else 'neg'}">{pos(last_close,ma[350][-1])}</div></div>
-      </div>
-    </div></div>
-  <div class="card"><div class="k">40日收益差值</div><div class="v {'pos' if cur_diff>=0 else 'neg'}">{fmt_pct(cur_diff)}</div><div class="d">{diff_state} · 历史分位 {'—' if diff_pct is None else f'{diff_pct:.0f}%'}（自2000年）</div></div>
+<div class="switch-card">
+  <div class="switch-head">
+    <span class="switch-badge">{sm_result['emoji']} {sm_result['label']}</span>
+  </div>
+  <div class="switch-reason">{sm_result['reason']}</div>
+  <div class="switch-action">{sm_result['action']}</div>
 </div>
-<div class="grid">
-  <div class="card"><div class="k">股息率(计算用股本 D/P2)</div><div class="v">{('—' if not ind_last or ind_last['dp2'] is None else f"{ind_last['dp2']:.2f}%")}</div><div class="d">官网指标文件(000922)</div></div>
-  <div class="card"><div class="k">近5年破MA500占比</div><div class="v">{below_rate:.1f}%</div><div class="d">共 {len(episodes)} 段</div></div>
+
+{tranq_html}
+
+<div class="grid3">
+  <div class="card">
+    <div class="k">均线物理位置</div>
+    <div class="v {'pos' if sm_result['ma500_dev']>=0 else 'neg'}">{sm_result['ma500_dev']*100:+.2f}% <span style="font-size:12px;font-weight:500;color:#64748b">(MA500偏离 · 连破{consec_ma500}天)</span></div>
+    <div class="d">
+      MA250 偏离：<b>{pos(last_close, ma[250][-1])}</b><br>
+      MA350 偏离：<b>{pos(last_close, ma[350][-1])}</b><br>
+      最新收盘 ({PRIMARY_CODE})：<b>{last_close:.2f}</b>
+    </div>
+    <div class="subnote">对应主流实操标的：中证红利 ETF (515180)</div>
+  </div>
+  <div class="card">
+    <div class="k">拥挤度（40日收益差）</div>
+    <div class="v {'pos' if cur_diff>=0 else 'neg'}">{fmt_pct(cur_diff)}</div>
+    <div class="d">
+      历史分位（自2000年）：<b>{diff_pct_str}</b><br>
+      当前状态：<b>{diff_state}</b>
+    </div>
+    <div class="subnote">物理阈值参照：≤ 0% 视为非拥挤</div>
+  </div>
+  <div class="card">
+    <div class="k">收租赔率（股债利差 ERP）</div>
+    <div class="v" style="color:#0f172a">{erp_str}</div>
+    <div class="d">
+      股息率 (D/P2)：<b>{dp2_str}</b><br>
+      10Y 国债收益率：<b>{cgb_str}</b>
+    </div>
+    <div class="subnote"><a href="analysis/erp.html" style="color:#2c6fb5;text-decoration:none">查看股债性价比 ERP 详情 →</a></div>
+  </div>
 </div>
 
 <div class="chart">{svg1}</div>
 <div class="chart">{svg2}</div>
-<section><h2>长期趋势（对数-对数 · 二阶拟合）</h2>
-<div class="refbox">
-  <div class="reftitle">模型说明</div>
-  <p><b>起点取 2016-01-01</b>（与 40日收益差图表周期对齐；样本同处 2013-07-02 股息率加权改革后的编制框架内，此前的市值加权序列不参与拟合）。图中灰色竖线标注 <b>2022-12-12</b>（分红连续性要求 2年→3年 + 股利支付率约束 + 个股权重上限）与 <b>2025-10-13</b> 两次编制方案修订日，属同一框架下的调整，不作断点剔除。</p>
-  <p>ln(P) 对 ln(年) 做<b>二阶拟合</b>——指数为复利增长，log-log 空间下真实趋势是曲线，一阶幂律直线会穿中段、漏首尾（初始值塌陷），二阶项让曲线同时贴住起点与当前。</p>
-  <p>图中置信带为拟合曲线 <b>±1.5×稳健标准差</b> 的包裹区间——σ 用 MAD 法估计（中位数绝对偏差×1.4826），避免崩盘日极端残差把带撑宽（经典 σ 实测被高估约 16%）；正态假设下约覆盖 86.6% 的单日观测。用于直观判断当前点位相对长期趋势的位置；注意该读数对起点选择敏感，宜作位置参照而非买卖信号。</p>
+
+<details class="fold"{details_open}>
+  <summary><span class="foldt">近五年破 MA500 区间汇总</span><span class="folds">占比 {below_rate:.1f}% · 共 {len(episodes)} 段</span></summary>
+  <div class="refbox">
+    <div class="reftitle">统计口径</div>
+    <p>区间：{cut} ~ {last_date}（近五年，共 {len(win)} 个交易日）。以<b>全历史</b>计算 MA500（前置充足，无截断误差）。破位定义为当日收盘价 &lt; 当日 MA500；间隔 &le;5 个交易日的破位段视为同一波行情合并显示。</p>
+    <div style="overflow-x:auto">
+    <table><thead><tr><th>均线</th><th>近五年破位占比</th><th>说明</th></tr></thead><tbody>
+      <tr><td>MA250</td><td>{below_rates[250]:.1f}%</td><td>覆盖近 ~4.7 年(前置250)</td></tr>
+      <tr><td>MA350</td><td>{below_rates[350]:.1f}%</td><td>覆盖近 ~4.5 年(前置350)</td></tr>
+      <tr><td>MA500</td><td class="neg">{below_rate:.1f}%</td><td>覆盖完整近 5 年(前置500)</td></tr>
+    </tbody></table>
+    </div>
+    <p style="margin-top:10px"><b>破 MA500 明细（按持续天数降序，前 15 段）：</b></p>
+    <div style="overflow-x:auto">
+    <table><thead><tr><th>起始</th><th>结束</th><th>天数</th><th>最深偏离</th><th>最深日</th><th>最深日收盘</th><th>最深日 MA500</th></tr></thead>
+    <tbody>{ep_rows}</tbody></table>
+    </div>
+    <p class="refnote">提示：单日假破位噪音较大；本系统已采用“连续 ≥3 日破位 且 偏离 &lt; -2% 且 40日收益差 &lt; 0%”作为 TRIGGER 触发条件。</p>
+  </div>
+</details>
+
+<div class="silent-cons">
+  100 只成分股大数分散运行中 · 每年 12 月按单因子规则自动新陈代谢 → <a href="analysis/constituents.html">查看样本档案</a>
 </div>
-<div class="chart">{svg3}</div>
-</section>
 
-<section><h2>近五年"收盘价低于 MA500"区间汇总</h2>
-<div class="refbox">
-  <div class="reftitle">统计口径</div>
-  <p>区间：{cut} ~ {last_date}（近五年，共 {len(win)} 个交易日）。以<b>全历史</b>计算 MA500（前置充足，无截断误差）。
-  破位定义为当日收盘价 &lt; 当日 MA500；间隔 &le;5 个交易日的破位段视为同一波行情合并显示(避免二次探底被切独立段而极值低估)。</p>
-  <table><thead><tr><th>均线</th><th>近五年破位占比</th><th>说明</th></tr></thead><tbody>
-    <tr><td>MA250</td><td>{below_rates[250]:.1f}%</td><td>覆盖近 ~4.7 年(前置250)</td></tr>
-    <tr><td>MA350</td><td>{below_rates[350]:.1f}%</td><td>覆盖近 ~4.5 年(前置350)</td></tr>
-    <tr><td>MA500</td><td class="neg">{below_rate:.1f}%</td><td>覆盖完整近 5 年(前置500)</td></tr>
-  </tbody></table>
-  <p style="margin-top:10px"><b>破 MA500 明细（按持续天数降序，前 15 段）：</b></p>
-  <table><thead><tr><th>起始</th><th>结束</th><th>天数</th><th>最深偏离</th><th>最深日</th><th>最深日收盘</th><th>最深日 MA500</th></tr></thead>
-  <tbody>{ep_rows}</tbody></table>
-  <p class="refnote">提示：单日假破位噪音较大；若作提醒条件，建议"连续 ≥3 日破位 且 偏离 &gt;2%"再触发，可过滤短假破位。</p>
-</div></section>
-
-{cons_html}
-
-<div class="note">{DATA_NOTE}<br>本报告由自动化脚本生成，仅供研究与跟踪参考，<b>不构成任何投资建议</b>。市场有风险，投资需谨慎。</div>
+<div class="footer">
+  <div class="footer-links">
+    <b>页脚 · 延伸研究：</b>
+    <a href="analysis/">分析档案</a> ·
+    <a href="analysis/erp.html">股债性价比 ERP</a> ·
+    <a href="analysis/ma-days.html">各年跌破均线</a> ·
+    <a href="analysis/etf-515180.html">ETF 持仓</a> ·
+    <a href="analysis/etf-flow.html">ETF 资金流向</a>
+  </div>
+  <div class="ok"><b>说明：</b>主标的 <b>H00922 中证红利全收益指数</b>（含分红再投资），基准 <b>H00985 中证全指全收益</b>（同为全收益口径，两侧可比）。全部数据来自中证指数官网（免费、无需授权，含 2000 年至今完整历史）。</div>
+  <div class="note">{DATA_NOTE}<br>本报告由自动化脚本生成，仅供研究与跟踪参考，<b>不构成任何投资建议</b>。市场有风险，投资需谨慎。</div>
+</div>
 </div></body></html>"""
+
+# ---------- 生成子页：样本档案 (analysis/constituents.html) 与 长期趋势 (analysis/trend.html) ----------
+_sub_css = """*{box-sizing:border-box}body{font-family:system-ui,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,sans-serif;margin:0;background:#f5f7fa;color:#1f2937;padding:24px}.wrap{max-width:980px;margin:0 auto;background:#fff;border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.06);overflow:hidden;padding:20px 24px}.head{border-bottom:1px solid #eef0f3;padding-bottom:14px;margin-bottom:16px}.head h1{margin:0 0 6px;font-size:20px}.back{font-size:13px;color:#2c6fb5;text-decoration:none}.refbox{padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;color:#334155;line-height:1.7;margin-bottom:16px}.reftitle{font-weight:600;color:#0f172a;margin-bottom:8px}.fold{margin:10px 0;border:1px solid #e2e8f0;border-radius:8px;background:#fff;overflow:hidden}.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;background:#f8fafc;user-select:none}.foldt{font-size:15px;font-weight:600;color:#0f172a}.folds{font-size:12px;color:#64748b}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}th,td{padding:8px 10px;text-align:right;border-bottom:1px solid #f0f2f5}th:first-child,td:first-child{text-align:left}th{color:#6b7280;font-weight:600;background:#fafbfc}.pos{color:#dc2626}.neg{color:#16a34a}.chart svg{width:100%;height:auto;display:block}"""
+
+try:
+    os.makedirs(os.path.join(HERE, "analysis"), exist_ok=True)
+    cons_page = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>样本档案 · 中证红利 ({last_date})</title><style>{_sub_css}</style></head><body><div class="wrap"><div class="head"><a class="back" href="../index.html">← 返回极简开关首页</a><h1>样本档案：成分股明细与定期调整</h1><div style="font-size:12.5px;color:#64748b">数据日期：{last_date} ｜ 生成时间：{gen_at}</div></div>{cons_html}</div></body></html>"""
+    open(os.path.join(HERE, "analysis", "constituents.html"), "w", encoding="utf-8").write(cons_page)
+
+    trend_page = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>长期趋势（对数-对数 · 二阶拟合）· {last_date}</title><style>{_sub_css}</style></head><body><div class="wrap"><div class="head"><a class="back" href="../index.html">← 返回极简开关首页</a><h1>长期趋势（对数-对数 · 二阶拟合）</h1><div style="font-size:12.5px;color:#64748b">数据日期：{last_date} ｜ 生成时间：{gen_at}</div></div><div class="refbox"><div class="reftitle">模型说明</div><p><b>起点取 2016-01-01</b>（与 40日收益差图表周期对齐；样本同处 2013-07-02 股息率加权改革后的编制框架内）。ln(P) 对 ln(年) 做<b>二阶拟合</b>，置信带为拟合曲线 <b>±1.5×稳健标准差</b>（MAD 法估计）。</p></div><div class="chart">{svg3}</div></div></body></html>"""
+    open(os.path.join(HERE, "analysis", "trend.html"), "w", encoding="utf-8").write(trend_page)
+except Exception as e:
+    print(f"[提示] 子页生成失败: {e}")
 
 # ---------- 报告发布守卫: 仅当数据日期较已发布版本前进时才写入/发布 ----------
 new_dd = str(last_date)
@@ -1629,6 +1732,21 @@ if REPORT_UPDATED:
     print(f"[报告] 数据日期 {new_dd} 较已发布 {old_dd} 前进, 已写入报告(今日锁已记录)")
 else:
     print(f"[报告] 数据日期仍为 {new_dd} (未前进), 跳过写入与发布(避免提前锁定 T-1)")
+
+# ---------- P1 边沿触发通知与状态持久化 ----------
+STATE_FILE = os.path.join(HERE, "data", "last_state.json")
+force_notify = os.environ.get("FORCE_NOTIFY", "").strip().lower() in ("1", "true", "yes")
+prev_record = load_last_state(STATE_FILE)
+prev_state = prev_record.get("state") if prev_record else None
+curr_state = sm_result["state"]
+
+if REPORT_UPDATED or force_notify:
+    if should_notify(prev_state, curr_state, force_notify=force_notify):
+        n_title, n_body = build_notification(prev_state, sm_result, new_dd, consec_ma500, cur_diff, erp_val)
+        send_edge_notification(n_title, n_body)
+    else:
+        print(f"[通知] 状态未跃迁（{prev_state} -> {curr_state}），静默更新网页，不发打扰通知。")
+    save_last_state(STATE_FILE, new_dd, curr_state)
 
 # ---------- 同步到发布目录(供云端部署) ----------
 if REPORT_UPDATED:

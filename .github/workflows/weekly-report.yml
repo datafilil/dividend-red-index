@@ -22,6 +22,10 @@ on:
         description: '强制全量重跑（忽略"官网数据未前进就跳过"预检；平日手动触发无需勾选）'
         type: boolean
         default: false
+      force_notify:
+        description: '强制发送一次状态通知（用于手动测试推送通道，默认 false）'
+        type: boolean
+        default: false
 
 # 改为可写：生成报告后把 index.html 提交回仓库，让 GitHub Pages 自动重建。
 # 你已能正常打开 github.io（只是旧），用它作“稳定可访问的镜像”；线上 Worker+KV 仍保留作备份。
@@ -56,6 +60,13 @@ jobs:
         env:
           # 手动触发时若勾选 force，则跳过"数据未前进"预检强制全量重跑
           FORCE_RUN: ${{ inputs.force && '1' || '' }}
+          FORCE_NOTIFY: ${{ inputs.force_notify && '1' || '' }}
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
         run: python dividend_index_reminder.py
 
       # 关键：CI 里不持有任何 Cloudflare 凭据。
@@ -129,6 +140,9 @@ jobs:
           if [ -f cache/anchor.json ]; then git add -f cache/anchor.json; fi
           # 今日锁状态: 出报那轮写入, 供后续 cron 命中后早退(跨日自动解锁)
           if [ -f cache/done_today.json ]; then git add -f cache/done_today.json; fi
+          if [ -f data/last_state.json ]; then git add -f data/last_state.json; fi
+          if [ -f analysis/constituents.html ]; then git add analysis/constituents.html; fi
+          if [ -f analysis/trend.html ]; then git add analysis/trend.html; fi
           if git diff --cached --quiet; then
             echo "无变化，跳过提交"
           else
