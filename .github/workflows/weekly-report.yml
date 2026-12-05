@@ -147,6 +147,7 @@ jobs:
           if [ -f analysis/trend.html ]; then git add analysis/trend.html; fi
           if [ -f analysis/erp.html ]; then git add analysis/erp.html; fi
           if [ -f analysis/ma-days.html ]; then git add analysis/ma-days.html; fi
+          if [ -f analysis/etf-515180.html ]; then git add analysis/etf-515180.html; fi
           if [ -f analysis/index.html ]; then git add analysis/index.html; fi
           if git diff --cached --quiet; then
             echo "无变化，跳过提交"

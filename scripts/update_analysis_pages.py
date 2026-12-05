@@ -89,10 +89,59 @@ def update_ma_days_html(last_date):
     return False
 
 
+def fetch_etf_515180_nav():
+    """从天天基金/东财公开接口获取 515180 最新单位净值、累计净值与净值日期。"""
+    import urllib.request
+    url = "https://api.fund.eastmoney.com/f10/lsjz?fundCode=515180&pageIndex=1&pageSize=1"
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Referer": "https://fundf10.eastmoney.com/",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            rows = ((data.get("Data") or {}).get("LSJZList")) or []
+            if rows:
+                r = rows[0]
+                return {
+                    "date": str(r.get("FSRQ", ""))[:10],
+                    "nav": float(r["DWJZ"]),
+                    "acc_nav": float(r["LJJZ"]) if r.get("LJJZ") else None,
+                }
+    except Exception:
+        pass
+    return None
+
+
+def update_etf_515180_html():
+    path = os.path.join(ANALYSIS_DIR, "etf-515180.html")
+    if not os.path.exists(path):
+        return False
+    info = fetch_etf_515180_nav()
+    if not info:
+        return False
+    txt = open(path, encoding="utf-8").read()
+    new_txt = re.sub(r"净值\s*<b>[0-9-]+</b>", f"净值 <b>{info['date']}</b>", txt)
+    new_txt = re.sub(
+        r'(<div class="t">单位净值</div><div class="v">)[0-9.]+(<i>元</i></div>)',
+        rf"\g<1>{info['nav']:.4f}\g<2>",
+        new_txt,
+    )
+    if new_txt != txt:
+        open(path, "w", encoding="utf-8").write(new_txt)
+        print(f"[analysis] 已更新 etf-515180.html (净值 {info['nav']:.4f}, {info['date']})")
+        return True
+    return False
+
+
 def main():
     last_date = _latest_h00922_date() or datetime.date.today().isoformat()
     update_erp_html(last_date)
     update_ma_days_html(last_date)
+    update_etf_515180_html()
     update_index_html(last_date)
 
 
