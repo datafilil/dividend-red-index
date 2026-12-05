@@ -76,9 +76,23 @@ def update_index_html(last_date):
     return False
 
 
+def update_ma_days_html(last_date):
+    path = os.path.join(ANALYSIS_DIR, "ma-days.html")
+    if not os.path.exists(path) or not last_date:
+        return False
+    txt = open(path, encoding="utf-8").read()
+    new_txt = re.sub(r"数据截至\s*<b>[0-9-]+</b>", f"数据截至 <b>{last_date}</b>", txt)
+    if new_txt != txt:
+        open(path, "w", encoding="utf-8").write(new_txt)
+        print(f"[analysis] 已更新 ma-days.html (截至 {last_date})")
+        return True
+    return False
+
+
 def main():
     last_date = _latest_h00922_date() or datetime.date.today().isoformat()
     update_erp_html(last_date)
+    update_ma_days_html(last_date)
     update_index_html(last_date)
 
 
