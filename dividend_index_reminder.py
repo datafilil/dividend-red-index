@@ -1620,7 +1620,7 @@ th{{color:#6b7280;font-weight:600;background:#fafbfc}}
 <body><div class="wrap">
 <div class="head">
   <h1>红利指数低频提醒</h1>
-  <div class="meta">主标的 {PRIMARY_CODE} · 数据日期 {last_date} · 生成时间 {gen_at}{lag_badge}</div>
+  <div class="meta">主标的 {PRIMARY_CODE} · 数据日期：{last_date} · 生成日期：{gen_at}{lag_badge}</div>
   <div class="anchor">常态现金流持续买入（Just Keep Buying）；本页仅监测极低频的左侧加码开关，绿灯即无需操作。</div>
 </div>
 
