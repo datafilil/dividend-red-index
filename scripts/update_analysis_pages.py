@@ -4,10 +4,13 @@ import datetime
 import json
 import os
 import re
-
-from low_entropy_core import fetch_cgb10y_latest
+import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from low_entropy_core import fetch_cgb10y_latest
 ANALYSIS_DIR = os.path.join(HERE, "analysis")
 CACHE_H00922 = os.path.join(HERE, "cache", "h00922.json")
 
