@@ -67,7 +67,9 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
-        run: python dividend_index_reminder.py
+        run: |
+          python dividend_index_reminder.py
+          python scripts/update_analysis_pages.py
 
       # 关键：CI 里不持有任何 Cloudflare 凭据。
       # 报告 POST 给线上 Worker 的 /ingest，由 Worker 用它自己的 KV 绑定写库；
@@ -143,6 +145,8 @@ jobs:
           if [ -f data/last_state.json ]; then git add -f data/last_state.json; fi
           if [ -f analysis/constituents.html ]; then git add analysis/constituents.html; fi
           if [ -f analysis/trend.html ]; then git add analysis/trend.html; fi
+          if [ -f analysis/erp.html ]; then git add analysis/erp.html; fi
+          if [ -f analysis/index.html ]; then git add analysis/index.html; fi
           if git diff --cached --quiet; then
             echo "无变化，跳过提交"
           else
