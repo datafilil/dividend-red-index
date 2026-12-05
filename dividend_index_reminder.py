@@ -1723,7 +1723,7 @@ except Exception as e:
 # ---------- 报告发布守卫: 仅当数据日期较已发布版本前进时才写入/发布 ----------
 new_dd = str(last_date)
 old_dd = committed_data_date()
-REPORT_UPDATED = (old_dd is None) or (new_dd > old_dd)
+REPORT_UPDATED = (old_dd is None) or (new_dd > old_dd) or bool(os.environ.get("FORCE_RUN"))
 if REPORT_UPDATED:
     open(REPORT_FILE, "w", encoding="utf-8").write(html)
     # 记录今日锁: 当天数据已取, 后续 cron 早退
