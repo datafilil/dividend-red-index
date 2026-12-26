@@ -1,0 +1,18 @@
+name = "dividend-index-reminder"
+main = "worker.py"
+compatibility_date = "2026-09-28"
+compatibility_flags = ["python_workers", "disable_python_external_sdk"]
+
+# KV 绑定：线上真实 namespace（与 CF 控制台现有绑定一致）
+[[kv_namespaces]]
+binding = "KV"
+id = "6d71e5d60121442998e27eede2018172"
+
+# 两条 Cron 原样保留（与线上 schedules 一致，部署后需 GET /schedules 复核）
+[triggers]
+crons = ["0,25,50 7-16 * * *", "30 15 * * *"]
+
+# 说明：
+# - GITHUB_PAT / INGEST_TOKEN 两个 secret 不在本文件声明，由 CF 端持久保存；
+#   部署时严禁用 wrangler secret put 之外的方式覆盖，也严禁传 --keep-vars。
+# - 本目录 worker.py 是线上 dividend-index-reminder 的唯一源码副本（来源：CF API 拉取）。
